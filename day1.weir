@@ -1,0 +1,91 @@
+use std::buf::{Buf};
+use std::bytes::{lines, parse_int};
+use std::io::{read_to_end, Write};
+use std::string::{Display, Fmt, Utf8View, println};
+use std::heap::BinaryHeap;
+use std::btree::BTreeMap;
+use std::cmp::{Ord, Order, Reverse};
+
+const K: usize = 3;
+
+struct Freq : copy {
+    k: Int,
+    f: Int,
+}
+
+impl std::cmp::Ord for Freq {
+    fn cmp(&self, o: &Self) -> Order {
+        self.f.cmp(&o.f)
+    }
+}
+
+// I miss type aliasses
+// type MinFreq = std::cmp::Reverse<Freq>;
+
+struct Answer<P1: Display, P2: Display> {
+    part1: P1,
+    part2: Option<P2>,
+}
+
+impl <P1: Display, P2: Display> Display for Answer<P1, P2> {
+    fn fmt(&self) with Fmt {
+        Fmt.put(Utf8View::of_str("part 1: "));
+        self.part1.fmt();
+        if let Some(part2) = self.part2.as_ref() {
+            Fmt.put(Utf8View::of_str("\n"));
+            Fmt.put(Utf8View::of_str("part 2: "));
+            part2.fmt();
+        }
+    }
+}
+
+fn main() -> () with Alloc, Stdin, Stdout, Panic {
+    let input: Buf<u8> = Buf::new();
+    read_to_end(&mut input).expect("read_to_end");
+    let total = 0;
+
+    let freqs: BTreeMap<Int, Int> = BTreeMap::new();
+
+    for l in lines(input.as_bytes()) {
+        let k = parse_int(l).expect("an int");
+        match freqs.get_mut(&k) {
+            Some(f) => {
+                *f += 1;
+            },
+            None => {
+                freqs.insert(k, 1);
+            },
+        }
+    }
+
+    let max_heap = BinaryHeap::new();
+    let min_heap = BinaryHeap::new();
+    for (k, f) in freqs.iter() {
+        let freq = Freq{ k: *k , f: *f };
+        min_heap.push(Reverse::new(freq));
+        max_heap.push(freq);
+        if min_heap.len() > K {
+            min_heap.pop();
+            max_heap.pop();
+        }
+    }
+
+    let max = 1;
+    for i in 0..K {
+        let k = min_heap.pop()
+            .unwrap()
+            .into_inner()
+            .k;
+        max *= k;
+    }
+
+    let min = 1;
+    for i in 0..K {
+        let k = max_heap
+            .pop()
+            .unwrap().k;
+        min *= k;
+    }
+
+    println(&f"{Answer { part1: max, part2: Some(min)}}");
+}
