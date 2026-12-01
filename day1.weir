@@ -70,22 +70,8 @@ fn main() -> () with Alloc, Stdin, Stdout, Panic {
         }
     }
 
-    let max = 1;
-    for i in 0..K {
-        let k = min_heap.pop()
-            .unwrap()
-            .into_inner()
-            .k;
-        max *= k;
-    }
-
-    let min = 1;
-    for i in 0..K {
-        let k = max_heap
-            .pop()
-            .unwrap().k;
-        min *= k;
-    }
+    let max = min_heap.drain().fold(1, |acc, f| { *acc *= f.0.k });
+    let min = max_heap.drain().fold(1, |acc, f| { *acc *= f.k });
 
     println(&f"{Answer { part1: max, part2: Some(min)}}");
 }
