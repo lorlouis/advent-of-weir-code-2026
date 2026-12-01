@@ -1,7 +1,7 @@
 use std::buf::{Buf};
 use std::bytes::{lines, parse_int};
 use std::io::{read_to_end, Write};
-use std::string::{Display, Fmt, Utf8View, println};
+use std::string::{Display, Fmt, Utf8View, println, put_str};
 use std::heap::BinaryHeap;
 use std::btree::BTreeMap;
 use std::cmp::{Ord, Order, Reverse};
@@ -29,11 +29,10 @@ struct Answer<P1: Display, P2: Display> {
 
 impl <P1: Display, P2: Display> Display for Answer<P1, P2> {
     fn fmt(&self) with Fmt {
-        Fmt.put(Utf8View::of_str("part 1: "));
+        put_str("part 1: ");
         self.part1.fmt();
         if let Some(part2) = self.part2.as_ref() {
-            Fmt.put(Utf8View::of_str("\n"));
-            Fmt.put(Utf8View::of_str("part 2: "));
+            put_str("\npart 2: ");
             part2.fmt();
         }
     }
@@ -42,7 +41,6 @@ impl <P1: Display, P2: Display> Display for Answer<P1, P2> {
 fn main() -> () with Alloc, Stdin, Stdout, Panic {
     let input: Buf<u8> = Buf::new();
     read_to_end(&mut input).expect("read_to_end");
-    let total = 0;
 
     let freqs: BTreeMap<Int, Int> = BTreeMap::new();
 
@@ -73,5 +71,5 @@ fn main() -> () with Alloc, Stdin, Stdout, Panic {
     let max = min_heap.drain().fold(1, |acc, f| { *acc *= f.0.k });
     let min = max_heap.drain().fold(1, |acc, f| { *acc *= f.k });
 
-    println(&f"{Answer { part1: max, part2: Some(min)}}");
+    println(&Answer { part1: max, part2: Some(min)});
 }
