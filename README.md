@@ -4,3 +4,4 @@
 
 ```bash
 (DAY=1; weir run day${DAY}.weir < day${DAY}.txt)
+```

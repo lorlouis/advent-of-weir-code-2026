@@ -6,6 +6,8 @@ use std::heap::BinaryHeap;
 use std::btree::BTreeMap;
 use std::cmp::{Ord, Order, Reverse};
 
+use shared::Answer;
+
 const K: usize = 3;
 
 struct Freq : copy {
@@ -16,25 +18,6 @@ struct Freq : copy {
 impl std::cmp::Ord for Freq {
     fn cmp(&self, o: &Self) -> Order {
         self.f.cmp(&o.f)
-    }
-}
-
-// I miss type aliasses
-// type MinFreq = std::cmp::Reverse<Freq>;
-
-struct Answer<P1: Display, P2: Display> {
-    part1: P1,
-    part2: Option<P2>,
-}
-
-impl <P1: Display, P2: Display> Display for Answer<P1, P2> {
-    fn fmt(&self) with Fmt {
-        put_str("part 1: ");
-        self.part1.fmt();
-        if let Some(part2) = self.part2.as_ref() {
-            put_str("\npart 2: ");
-            part2.fmt();
-        }
     }
 }
 

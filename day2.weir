@@ -1,0 +1,78 @@
+use std::io;
+use std::buf::Buf;
+use std::string::println;
+use std::error::ErrorKind;
+
+use shared::Answer;
+
+const WPS: &[u8] = b"roygbv";
+
+// `ensures Some(i) => i < WPS.len()` isn't supported yet
+
+fn col_to_idx(c: u8) -> Option<usize>
+ensures Some(i) => i < 6
+{
+    match c {
+        b'r' => Some(0),
+        b'o' => Some(1),
+        b'y' => Some(2),
+        b'g' => Some(3),
+        b'b' => Some(4),
+        b'v' => Some(5),
+        c => None,
+    }
+}
+
+fn next_stop(buckets: &[usize; WPS.len()], last: usize) -> Option<usize>
+ensures Some(i) => i <= 6
+{
+    let delta = WPS.len();
+    while(delta <= WPS.len() && buckets[(last +% delta) % WPS.len()] == 0) {
+        delta -%= 1;
+    }
+    if(delta > WPS.len()) {
+        return None
+    }
+    Some(delta)
+}
+
+
+fn main() -> Result<(), ErrorKind> with Stdin, Stdout, Alloc {
+    let prg = Buf::new();
+
+    if let Err(e) = io::read_line(&mut prg) {
+        return Err(e);
+    }
+
+    let buckets = [0_usize; WPS.len()];
+    let walked = 0;
+    for c in &prg {
+        let cur = walked % WPS.len();
+        let Some(next) = col_to_idx(*c)
+        else { continue };
+
+        buckets[next] +%= 1;
+
+        if cur < next {
+            walked +%= next - cur;
+        } else {
+            walked +%= next + WPS.len() - cur;
+        }
+    }
+
+    let max = 0;
+    let last = 0;
+    while let Some(delta) = next_stop(&buckets, last) {
+        let next = (last +% delta) % WPS.len();
+        println(&f"{last} -> {next} walked: {delta} n: {buckets[next]}");
+        max +%= delta;
+        if(buckets[next] > 1) {
+            max +%= WPS.len() *% (buckets[next] -% 1);
+        }
+        buckets[next] = 0;
+        last = next;
+    }
+
+    println(&Answer{ part1: walked, part2: Some(max) });
+    Ok(())
+}
