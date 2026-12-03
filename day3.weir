@@ -1,0 +1,68 @@
+use std::buf::Buf;
+use std::io::read_to_end;
+use std::error::ErrorKind;
+use std::string::println;
+use std::log::{info, Log, Info, ToStderr};
+
+use shared::Answer;
+
+fn square(
+    buf: &[u8],
+    stride: usize,
+    idx: usize,
+    sq_len: usize) -> Bool with Log, Panic {
+
+    info(&f"idx: {idx}\n");
+    let get = |i| {
+        info(&f"\t{i}\n");
+        buf.get(i)
+    };
+
+    let sq_len_minus_one = sq_len - 1;
+
+    get(idx) == Some(b'#')
+    && ((idx % stride) + sq_len_minus_one) < stride
+    && get((idx % stride) + sq_len_minus_one) == Some(b'#')
+    && get(idx + stride * sq_len_minus_one) == Some(b'#')
+    && get((idx % stride) + sq_len_minus_one + stride * sq_len_minus_one) == Some(b'#')
+}
+
+fn main() -> Result<(), ErrorKind> with Stdin, Stdout, Stderr, Alloc, Panic {
+    let buf = Buf::new();
+    read_to_end(&mut buf)?;
+
+    // missing Iter::find() and Iter::enumerate()
+    let stride = 0;
+
+
+    for c in &buf {
+        stride +%= 1;
+        if *c == b'\n' {
+            break
+        }
+    }
+
+
+    let squares = 0;
+
+    with ToStderr(Info) {
+        info(&f"stride: {stride}\n");
+        for i in 0..buf.len() {
+            for j in (i % stride)..stride {
+                if buf.get(i) != b'#' {
+                    continue
+                }
+
+                info(&f"a #: {i}\n");
+                /*
+                if(square(buf.as_bytes(), stride, i, j+1)) {
+                    squares += 1;
+                }
+                */
+            }
+        }
+    }
+
+    println(&Answer::<usize, usize> { part1: squares, part2: None });
+    Ok(())
+}
