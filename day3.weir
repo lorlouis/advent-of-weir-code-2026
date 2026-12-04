@@ -2,38 +2,73 @@ use std::buf::Buf;
 use std::io::read_to_end;
 use std::error::ErrorKind;
 use std::string::println;
-use std::log::{info, Log, Info, ToStderr};
 
 use shared::Answer;
 
-fn square(
-    buf: &[u8],
+struct Grid : copy {
+    bytes: &[u8],
     stride: usize,
-    idx: usize,
-    sq_len: usize) -> Bool with Log, Panic {
-
-    info(&f"idx: {idx}\n");
-    let get = |i| {
-        info(&f"\t{i}\n");
-        buf.get(i)
-    };
-
-    let sq_len_minus_one = sq_len - 1;
-
-    get(idx) == Some(b'#')
-    && ((idx % stride) + sq_len_minus_one) < stride
-    && get((idx % stride) + sq_len_minus_one) == Some(b'#')
-    && get(idx + stride * sq_len_minus_one) == Some(b'#')
-    && get((idx % stride) + sq_len_minus_one + stride * sq_len_minus_one) == Some(b'#')
 }
 
-fn main() -> Result<(), ErrorKind> with Stdin, Stdout, Stderr, Alloc, Panic {
+impl Grid {
+
+    fn new(bytes: &[u8], stride: usize) -> Self
+    requires stride > 0
+    ensures result.stride > 0
+    {
+        Self {
+            bytes: bytes,
+            stride: stride
+        }
+    }
+
+    fn get(&self, x: usize, y: usize) -> Option<u8> {
+        if x >= self.stride {
+            return None;
+        }
+        let idx = y
+            .checked_mul(self.stride)
+            .and_then(|rw| {rw.checked_add(x)})?;
+        return self.bytes.get(idx);
+    }
+
+    const fn width(&self) -> usize {
+        self.stride
+    }
+}
+
+fn square(
+    grid: &Grid,
+    x: usize,
+    y: usize,
+    sq_len: usize) -> Bool with Panic {
+
+    grid.get(x, y) == Some(b'#')
+    && grid.get(x + sq_len, y) == Some(b'#')
+    && grid.get(x, y + sq_len) == Some(b'#')
+    && grid.get(x + sq_len, y + sq_len) == Some(b'#')
+}
+
+/// `inv_dv` => 1/inv_dy = dy
+fn rot_square(
+    grid: &Grid,
+    x: usize,
+    y: usize,
+    sq_len: usize,
+    inv_dy: usize) -> Bool with Panic {
+
+    grid.get(x, y) == Some(b'#')
+    && grid.get(x + sq_len, y) == Some(b'#')
+    && grid.get(x, y + sq_len) == Some(b'#')
+    && grid.get(x + sq_len, y + sq_len) == Some(b'#')
+}
+
+fn main() -> Result<(), ErrorKind> with Stdin, Stdout, Alloc, Panic {
     let buf = Buf::new();
     read_to_end(&mut buf)?;
 
     // missing Iter::find() and Iter::enumerate()
     let stride = 0;
-
 
     for c in &buf {
         stride +%= 1;
@@ -42,26 +77,31 @@ fn main() -> Result<(), ErrorKind> with Stdin, Stdout, Stderr, Alloc, Panic {
         }
     }
 
+    if stride <= 0 {
+        return Err(ErrorKind::InvalidInput);
+    }
+
+    let grid = Grid::new(buf.as_bytes(), stride);
 
     let squares = 0;
 
-    with ToStderr(Info) {
-        info(&f"stride: {stride}\n");
-        for i in 0..buf.len() {
-            for j in (i % stride)..stride {
-                if buf.get(i) != b'#' {
-                    continue
-                }
 
-                info(&f"a #: {i}\n");
-                /*
-                if(square(buf.as_bytes(), stride, i, j+1)) {
+    for y in 0..grid.width() {
+        for x in 0..grid.width() {
+            if grid.get(x, y) != Some(b'#') {
+                continue
+            }
+
+            for side in 1..grid.stride {
+                if(square(&grid, x, y, side)) {
                     squares += 1;
                 }
-                */
             }
         }
     }
+
+    let rotated = 0;
+
 
     println(&Answer::<usize, usize> { part1: squares, part2: None });
     Ok(())
