@@ -2,6 +2,8 @@ use std::buf::Buf;
 use std::io::read_to_end;
 use std::error::ErrorKind;
 use std::string::println;
+use std::scan;
+use std::cmp;
 
 use shared::Answer;
 
@@ -37,72 +39,66 @@ impl Grid {
     }
 }
 
+
 fn square(
     grid: &Grid,
     x: usize,
     y: usize,
-    sq_len: usize) -> Bool with Panic {
-
+    dx: usize,
+    dy: usize,
+) -> Bool with Panic {
+    //. B .
+    //A . D
+    //. C .
     grid.get(x, y) == Some(b'#')
-    && grid.get(x + sq_len, y) == Some(b'#')
-    && grid.get(x, y + sq_len) == Some(b'#')
-    && grid.get(x + sq_len, y + sq_len) == Some(b'#')
+    && grid.get(x + dx, y - dy) == Some(b'#')
+    && grid.get(x + dy, y + dx) == Some(b'#')
+    && grid.get(x + dx + dy, y + dx - dy) == Some(b'#')
 }
 
-/// `inv_dv` => 1/inv_dy = dy
-fn rot_square(
-    grid: &Grid,
-    x: usize,
-    y: usize,
-    sq_len: usize,
-    inv_dy: usize) -> Bool with Panic {
-
-    grid.get(x, y) == Some(b'#')
-    && grid.get(x + sq_len, y) == Some(b'#')
-    && grid.get(x, y + sq_len) == Some(b'#')
-    && grid.get(x + sq_len, y + sq_len) == Some(b'#')
-}
 
 fn main() -> Result<(), ErrorKind> with Stdin, Stdout, Alloc, Panic {
     let buf = Buf::new();
     read_to_end(&mut buf)?;
 
     // missing Iter::find() and Iter::enumerate()
-    let stride = 0;
-
-    for c in &buf {
-        stride +%= 1;
-        if *c == b'\n' {
-            break
-        }
-    }
-
-    if stride <= 0 {
+    let stride = scan::find(buf.as_bytes(), 0, b'\n');
+    let height = scan::count(buf.as_bytes(), 0, b'\n');
+    if stride == 0
+        || stride == buf.len()
+        || stride != height
+    {
         return Err(ErrorKind::InvalidInput);
     }
 
-    let grid = Grid::new(buf.as_bytes(), stride);
+    // +1 to include \n
+    let grid = Grid::new(buf.as_bytes(), stride+1);
 
     let squares = 0;
-
+    let rotated = 0;
 
     for y in 0..grid.width() {
         for x in 0..grid.width() {
             if grid.get(x, y) != Some(b'#') {
                 continue
             }
-
-            for side in 1..grid.stride {
-                if(square(&grid, x, y, side)) {
-                    squares += 1;
+            for dy in 0..cmp::min(y+1, grid.width() - x - 1) {
+                for dx in 1..cmp::min(grid.width() - x - dy, grid.width() - y) {
+                    if(square(&grid, x, y, dx, dy)) {
+                        if dy == 0 {
+                            squares += 1;
+                        } else {
+                            rotated += 1;
+                        }
+                    }
                 }
             }
         }
     }
 
-    let rotated = 0;
-
-
-    println(&Answer::<usize, usize> { part1: squares, part2: None });
+    println(&Answer::<usize, usize> {
+        part1: squares,
+        part2: Some(squares + rotated)
+    });
     Ok(())
 }
