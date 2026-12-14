@@ -35,27 +35,6 @@ impl Colour {
         };
         None
     }
-
-    fn idx(self) -> usize
-    ensures result < 6
-    {
-        /*
-        // does not work because .index does
-        // not have any facts known about it
-        comptime match &self {
-            [v] => return v.index,
-        }
-        */
-        match self {
-            Self::Red => 0,
-            Self::Orange => 1,
-            Self::Yellow => 2,
-            Self::Green => 3,
-            Self::Blue => 4,
-            Self::Violet => 5,
-        }
-    }
-
 }
 
 enum ColourChoice : copy {
@@ -183,7 +162,89 @@ requires in.len() <= out.len()
     out
 }
 
-fn convolve(
+fn fast_ntt(
+    in_out: &mut Slice<u64>,
+    w: u64,
+    q: u64)
+requires q > 1
+      && q <= u32::MAX
+      && in_out.len() <= N_MAX
+{
+    // usize::<< is kinda broken on 64 bit
+    // it enforces that the shit by is always < 32 bit
+    // which does not make sense. This mean this is rejected
+    // 1_usize << (usize::BITS-1)
+
+
+    // swap elements with their their bit-reversed indices
+    let len = in_out.len();
+    let bits_off = len.trailing_zeros();
+    for i in 0..len {
+        let j = i.reverse_bits().rotate_left(bits_off);
+        // don't swap back or index out of bounds
+        if i < j && j < len {
+            // love swap btw
+            in_out.swap(i, j);
+        }
+    }
+
+    // "butterfly" upwards (binary merge)
+    let size = 2;
+    while size <= len {
+        // otherwise len / size does not pass, should not be needed
+        if size == 0 { break; }
+
+        let half = size / 2;
+        let w_of_bucket = mod_pow(w, u64::from(len / size), q);
+
+        let start = 0;
+        while start < len {
+            // twiddle^i where i in {1, 2, ..., half-1}
+            // weird name tbh
+            let twiddle = 1;
+            for j in 0..half {
+                let l = start + j;
+                let r = l + half;
+                // this one is required because I don't require in_out.len() to
+                // be a power of two, otherwise it would be fine.
+                if r < in_out.len() {
+                    let u = in_out[l] %  q;
+                    let v = (twiddle *% (in_out[r] % q)) % q;
+                    in_out[l] = (u + v) % q;
+                    in_out[r] = (u + q - v) % q;
+
+                    twiddle = (twiddle *% w_of_bucket) % q;
+                }
+            }
+            start +%= size;
+        }
+        size <<= 1;
+    }
+}
+
+fn fast_intt(
+    in_out: &mut Slice<u64>,
+    w: u64,
+    q: u64)
+requires in_out.len() <= N_MAX
+      && q > 1
+      && q <= u32::MAX
+{
+    if in_out.len() == 0 {
+        return;
+    }
+
+    let w_inv = mod_inv(w, q);
+    fast_ntt(in_out, w_inv, q);
+
+    let len_inv = mod_inv(u64::from(in_out.len()), q);
+    for i in &mut in_out {
+        *i = (*i *% len_inv) % q;
+    }
+}
+
+
+fn naive_convolve(
     a: &mut Buf<u64>,
     b: &mut Buf<u64>,
     out: &mut Buf<u64>) -> usize
@@ -265,6 +326,73 @@ requires a.len() <= N_MAX
     out_len
 }
 
+fn fast_convolve(
+    in_out: &mut Buf<u64>,
+    b: &mut Buf<u64>) -> usize
+with Alloc
+requires in_out.len() <= N_MAX
+      && b.len() <= N_MAX
+//ensures result <= out.len()
+    /*
+     // can't apply ensures to mutable parameters this makes
+     // the rest of this program really awkward.
+     && out.len() == a.len()
+     && a.len() == b.len()
+    */
+{
+    if in_out.len() == 0 || b.len() == 0 {
+        return 0;
+    }
+
+    let out_len = in_out.len() + b.len() - 1;
+
+    // find smallest power of two to pad to
+    let n = 1;
+    while n < out_len {
+        n <<= 1;
+    }
+
+    // should not be needed, to get here
+    // n >= out_len && out_len >= 1
+    if n == 0 {
+        return 0;
+    }
+
+    // pad a and b
+    in_out.resize(n, 0);
+    b.resize(n, 0);
+
+    // find the primitive nth root with regards to Q
+    let w = mod_pow(G, (Q - 1) / u64::from(n) , Q);
+
+    if n == in_out.len() && n == b.len() {
+
+        let sa = in_out.slice_mut(0, n);
+        if sa.len() <= N_MAX {
+            fast_ntt(sa, w, Q);
+        }
+
+        let sb = b.slice_mut(0, n);
+        if sb.len() <= N_MAX {
+            fast_ntt(sb, w, Q);
+        }
+
+        if in_out.len() == b.len() {
+            for i in 0..in_out.len() {
+                in_out[i] = (in_out[i] *% b[i]) % Q;
+            }
+        }
+
+        if n == in_out.len() {
+            let sa = in_out.slice_mut(0, n);
+            if sa.len() <= N_MAX {
+                fast_intt(sa, w, Q);
+            }
+        }
+    }
+    out_len
+}
+
 fn min_period(choices: &Slice<ColourChoice>)
 -> Option<usize>
 with Alloc, Free
@@ -272,7 +400,6 @@ with Alloc, Free
     if choices.len() == 0 || choices.len() >= N_MAX {
         return None;
     }
-
 
     let known = choices
         .iter()
@@ -283,16 +410,14 @@ with Alloc, Free
         .rev()
         .copied()
         .collect();
-    let known_pairs = Buf::new();
 
     if known.len() >= N_MAX || rev_known.len() >= N_MAX {
         return None;
     }
 
-    let nb_known_pairs = convolve(
+    fast_convolve(
         &mut known,
-        &mut rev_known,
-        &mut known_pairs);
+        &mut rev_known);
 
     let colours = Buf::new();
     // `choices.len() * 2 - 1` is rejected because * does not check facts
@@ -313,16 +438,14 @@ with Alloc, Free
             .copied()
             .collect();
 
-        let col_pairs = Buf::new();
 
         if col.len() >= N_MAX || rev_col.len() >= N_MAX {
             return None;
         }
 
-        let nb_col_pairs = convolve(
+        let nb_col_pairs = fast_convolve(
             &mut col,
-            &mut rev_col,
-            &mut col_pairs);
+            &mut rev_col);
 
         /*
         // LenMut is missing .zip()
@@ -336,7 +459,7 @@ with Alloc, Free
         // to record any facts about it down the line so even this fails
         let cp = col_pairs.slice(0, col_pairs.len());
         */
-        for (i, p) in col_pairs.iter().take(nb_col_pairs).enumerate() {
+        for (i, p) in col.iter().take(nb_col_pairs).enumerate() {
             if i < colours.len() {
                 colours[i] +%= *p;
             }
@@ -344,7 +467,7 @@ with Alloc, Free
     }
 
 
-    let conflicts = known_pairs
+    let conflicts = known
         .iter()
         .zip(colours.iter())
         .map(|pair| { *pair._0 != *pair._1 })
@@ -394,7 +517,15 @@ with Stdin, Stdout, Alloc
 
     }
 
-    println(&Answer::<usize, Int> { part1: part1, part2: None });
+
+    let iter = BytesViewIter { bytes: buf.as_bytes() };
+    let choices = iter
+        .filter_map(|b| ColourChoice::try_from_u8(b))
+        .collect();
+
+    let part2 = min_period(choices.slice(0, choices.len()));
+
+    println(&Answer { part1: part1, part2: part2 });
 
     Ok(())
 }
@@ -422,10 +553,16 @@ fn paper_ntt_test() with Panic, Free {
 
     naive_intt(&forward, w, q, &mut out);
     assert_slice_eq(&out, &inverse);
+
+    fast_ntt(&mut inverse, w, q);
+    assert_slice_eq(&inverse, &forward);
+
+    fast_intt(&mut forward, w, q);
+    assert_slice_eq(&forward, &[1,2,3,4]);
 }
 
 #[test]
-fn paper_convolve_test() with Panic, Alloc, Free {
+fn paper_naive_convolve_test() with Panic, Alloc, Free {
     let g = Buf::from_slice(&[1,2,3,4]);
     let h = Buf::from_slice(&[5,6,7,8]);
 
@@ -436,12 +573,31 @@ fn paper_convolve_test() with Panic, Alloc, Free {
         return;
     }
 
-    let len = convolve(
+    let len = naive_convolve(
         &mut g,
         &mut h,
         &mut out);
 
     assert_slice_eq(
         out.slice_checked(0, len),
+        &[5, 16, 34, 60, 61, 52, 32]);
+}
+
+#[test]
+fn paper_fast_convolve_test() with Panic, Alloc, Free {
+    let g = Buf::from_slice(&[1,2,3,4]);
+    let h = Buf::from_slice(&[5,6,7,8]);
+
+    if g.len() > N_MAX || h.len() > N_MAX {
+        std::test::assert(false, "input exceeds N_MAX");
+        return;
+    }
+
+    let len = fast_convolve(
+        &mut g,
+        &mut h);
+
+    assert_slice_eq(
+        g.slice_checked(0, len),
         &[5, 16, 34, 60, 61, 52, 32]);
 }
