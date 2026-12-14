@@ -171,7 +171,7 @@ requires q > 1
       && in_out.len() <= N_MAX
 {
     // usize::<< is kinda broken on 64 bit
-    // it enforces that the shit by is always < 32 bit
+    // it enforces that the shift by is always < 32 bit
     // which does not make sense. This mean this is rejected
     // 1_usize << (usize::BITS-1)
 
