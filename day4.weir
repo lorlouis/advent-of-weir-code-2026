@@ -1,0 +1,447 @@
+use shared::Answer;
+
+use std::buf::Buf;
+use std::io::read_to_end;
+use std::error::ErrorKind;
+use std::bytes;
+use std::slice;
+use std::string::println;
+
+enum Colour : copy {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Violet,
+}
+
+impl std::cmp::Eq for Colour = std::cmp::DeriveEq;
+
+impl Colour {
+
+    fn to_u8(self) -> u8 {
+        comptime match &self {
+            [v] => return v.name.as_bytes()[0] | 0x20,
+        }
+    }
+
+    fn try_from_u8(c: u8) -> Option<Colour> {
+        comptime for v in variants::<Colour>() {
+            let val = [v]{};
+            if val.to_u8() == c {
+                return Some(val)
+            }
+        };
+        None
+    }
+
+    fn idx(self) -> usize
+    ensures result < 6
+    {
+        /*
+        // does not work because .index does
+        // not have any facts known about it
+        comptime match &self {
+            [v] => return v.index,
+        }
+        */
+        match self {
+            Self::Red => 0,
+            Self::Orange => 1,
+            Self::Yellow => 2,
+            Self::Green => 3,
+            Self::Blue => 4,
+            Self::Violet => 5,
+        }
+    }
+
+}
+
+enum ColourChoice : copy {
+    Any,
+    One(Colour),
+}
+
+impl std::cmp::Eq for ColourChoice = std::cmp::DeriveEq;
+
+impl ColourChoice {
+    fn try_from_u8(b: u8) -> Option<Self> {
+        match b {
+            b'?' => Some(Self::Any),
+            b => Colour::try_from_u8(b)
+                    .map(|v| { Self::One(v) })
+        }
+    }
+}
+
+struct BytesViewIter : copy forget {
+    bytes: &[u8],
+}
+
+impl std::iter::Iterator for BytesViewIter {
+    type Item = u8;
+
+    fn next(&mut self) -> Option<u8> {
+        let res = None;
+        if self.bytes.len() > 0 {
+            res = Some(self.bytes[0]);
+            self.bytes = &self.bytes[1..];
+        }
+        res
+    }
+}
+
+const Q: u64 = 119 * (1 << 23) + 1;
+const N_MAX: usize = (1 << 22);
+const G: u64 = 3;
+fn mod_pow(base: u64, exp: u64, q: u64) -> u64
+requires q > 0
+         && q <= u32::MAX
+ensures result < q
+{
+    let res = 1 % q;
+    let base = base % q;
+    while exp > 0 {
+        if exp & 1 != 0{
+            res = (res *% base) % q;
+        }
+        base = (base *% base) % q;
+        exp >>= 1;
+    }
+    res
+}
+
+// expects q to be prime
+fn mod_inv(base: u64, q: u64) -> u64
+requires q >= 2
+         && q <= u32::MAX
+ensures result < q
+{
+    mod_pow(base, q - 2, q)
+}
+
+fn naive_ntt(
+    in: &Slice<u64>,
+    w: u64,
+    q: u64,
+    out: &mut Slice<u64>) -> &mut Slice<u64>
+requires in.len() <= out.len()
+         && q > 1
+         && q <= u32::MAX
+{
+    out = out.split_at_mut(in.len())._0;
+
+    for j in 0..out.len() {
+        let step = mod_pow(w, u64::from(j), q);
+        let power = 1;
+        let acc = 0;
+        for i in 0..in.len() {
+            // `requires` does not affect `*`; seems like a bug.
+            // `*%` still needed here
+            acc = (acc +% power *% (in[i] % q)) % q;
+            // step in {0,1,...,(q-1)}
+            // power in {0,1,...,(q-1)}
+            // q <= u32::MAX => q * q < u64::MAX
+            // => power * step <= (q-1)^2 < u64::MAX
+            //
+            // that *% is bs
+            power = (power *% step) % q;
+        }
+        out[j] = acc;
+    }
+    out
+}
+
+fn naive_intt(
+    in: &Slice<u64>,
+    w: u64,
+    q: u64,
+    out: &mut Slice<u64>) -> &mut Slice<u64>
+requires in.len() <= out.len()
+         && q > 1
+         && q <= u32::MAX
+{
+    let w_inv = mod_inv(w, q);
+    naive_ntt(in, w_inv, q, out);
+    let len_inv = mod_inv(u64::from(in.len()), q);
+    /*
+    // the closure's self.q does not carry the proofs of it's
+    // non-captured counterpart q. This makes weir thing self.q
+    // could be zero here and rejects %.
+    //
+    // one way to fix this would be to carry ensures clauses into the
+    // clausures for self parameters which have facts known about them.
+    out.iter_mut()
+        .for_each(|i| { *i = (*i *% len_inv) % q; });
+    */
+
+    for i in &mut out {
+        *i = (*i *% len_inv) % q;
+    }
+
+    out
+}
+
+fn convolve(
+    a: &mut Buf<u64>,
+    b: &mut Buf<u64>,
+    out: &mut Buf<u64>) -> usize
+with Alloc, Free
+requires a.len() <= N_MAX
+      && b.len() <= N_MAX
+//ensures result <= out.len()
+    /*
+     // can't apply ensures to mutable parameters this makes
+     // the rest of this program really awkward.
+     && out.len() == a.len()
+     && a.len() == b.len()
+    */
+{
+    if a.len() == 0 || b.len() == 0 {
+        return 0;
+    }
+
+    let out_len = a.len() + b.len() - 1;
+
+    // find smallest power of two to pad to
+    let n = 1;
+    while n < out_len {
+        n <<= 1;
+    }
+
+    // should not be needed, to get here
+    // n >= out_len && out_len >= 1
+    if n == 0 {
+        return 0;
+    }
+
+    // pad a and b
+    a.resize(n, 0);
+    b.resize(n, 0);
+
+    // find the primitive nth root with regards to Q
+    let w = mod_pow(G, (Q - 1) / u64::from(n) , Q);
+
+    // forward ntt
+    let fa = Buf::new();
+    fa.resize(n, 0_u64);
+    // super awkward here because I need to create intermediate slices
+    // to prove to naive_ntt that they have the same size via an explicit if
+    // and the buf does not carry a proof that is is of size n after the
+    // .resize call.
+    if n == a.len() && a.len() == fa.len() {
+        let sa = a.slice(0, n);
+        let sfa = fa.slice_mut(0, n);
+        if sa.len() <= sfa.len() {
+            naive_ntt(sa, w, Q, sfa);
+        }
+    }
+
+    let fb = Buf::new();
+    fb.resize(n, 0_u64);
+    if n == b.len() && b.len() == fb.len() {
+        let sb = b.slice(0, n);
+        let sfb = fb.slice_mut(0, n);
+        if sb.len() <= sfb.len() {
+            naive_ntt(sb, w, Q, sfb);
+        }
+    }
+
+    if fa.len() == fb.len() {
+        for i in 0..fa.len() {
+            fa[i] = (fa[i] *% fb[i]) % Q;
+        }
+    }
+
+    out.resize(n, 0);
+    if n == fa.len() && fa.len() == out.len() {
+        let sfa = fa.slice(0, n);
+        let sout = out.slice_mut(0, n);
+        if sfa.len() <= sout.len() {
+            naive_intt(sfa, w, Q, sout);
+        }
+    }
+    out_len
+}
+
+fn min_period(choices: &Slice<ColourChoice>)
+-> Option<usize>
+with Alloc, Free
+{
+    if choices.len() == 0 || choices.len() >= N_MAX {
+        return None;
+    }
+
+
+    let known = choices
+        .iter()
+        .map(|c| { if *c != ColourChoice::Any { 1 } else { 0 } })
+        .collect();
+    let rev_known = known
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    let known_pairs = Buf::new();
+
+    if known.len() >= N_MAX || rev_known.len() >= N_MAX {
+        return None;
+    }
+
+    let nb_known_pairs = convolve(
+        &mut known,
+        &mut rev_known,
+        &mut known_pairs);
+
+    let colours = Buf::new();
+    // `choices.len() * 2 - 1` is rejected because * does not check facts
+    // and `choices.len().saturating_mul(2) - 1` is rejected because it does
+    // not know that len has to be at least 1 for some reason
+    colours.resize(choices.len().saturating_mul(2) -% 1, 0);
+
+    comptime for v in variants::<Colour>() {
+        let val = [v]{};
+        let col = choices
+            .iter()
+            .map(|c| { if *c == ColourChoice::One(val) { 1 } else { 0 } })
+            .collect();
+
+        let rev_col = col
+            .iter()
+            .rev()
+            .copied()
+            .collect();
+
+        let col_pairs = Buf::new();
+
+        if col.len() >= N_MAX || rev_col.len() >= N_MAX {
+            return None;
+        }
+
+        let nb_col_pairs = convolve(
+            &mut col,
+            &mut rev_col,
+            &mut col_pairs);
+
+        /*
+        // LenMut is missing .zip()
+        for (c, p) in colours.iter_mut().zip(col_pairs.iter()).take(nb_col_pairs) {
+            *c += p;
+        }
+        */
+
+        /*
+        // passing `col_pairs` to another function via &mut makes it impossible
+        // to record any facts about it down the line so even this fails
+        let cp = col_pairs.slice(0, col_pairs.len());
+        */
+        for (i, p) in col_pairs.iter().take(nb_col_pairs).enumerate() {
+            if i < colours.len() {
+                colours[i] +%= *p;
+            }
+        }
+    }
+
+
+    let conflicts = known_pairs
+        .iter()
+        .zip(colours.iter())
+        .map(|pair| { *pair._0 != *pair._1 })
+        .collect();
+
+    if conflicts.len() < choices.len() {
+        return Some(choices.len());
+    }
+
+    for period in 1..=choices.len() {
+        let ok = true;
+        for d in (period..choices.len()).iter().step_by(period) {
+            // .step_by loses the d < choices.len() fact
+            if d < choices.len() {
+                let k = (choices.len() - 1) - d;
+                if conflicts[k] {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            return Some(period);
+        }
+    }
+
+    None
+}
+
+fn main() -> Result<(), ErrorKind>
+with Stdin, Stdout, Alloc
+{
+    let buf = Buf::new();
+    read_to_end(&mut buf)?;
+
+    let part1 = 0;
+
+    for line in bytes::lines(buf.as_bytes()) {
+        let iter = BytesViewIter { bytes: line };
+        let choices = iter
+            .filter_map(|b| ColourChoice::try_from_u8(b))
+            .collect();
+
+        if let Some(p) = min_period(choices.slice(0, choices.len())) {
+            part1 +%= p;
+        }
+
+    }
+
+    println(&Answer::<usize, Int> { part1: part1, part2: None });
+
+    Ok(())
+}
+
+// std::cmp::Eq isn't implemented on slices and arrays
+fn assert_slice_eq(got: &Slice<u64>, want: &Slice<u64>) with Panic, Free {
+    std::test::assert_eq(got.len(), want.len());
+    for i in 0..got.len() {
+        std::test::assert_eq(got[i], want[i]);
+        }
+    }
+
+#[test]
+fn paper_ntt_test() with Panic, Free {
+    let forward = [10, 913, 7679, 6764];
+    let inverse = [1,2,3,4];
+
+    let out = [0; 4];
+
+    let w = 3383;
+    let q = 7681;
+
+    naive_ntt(&inverse, w, q, &mut out);
+    assert_slice_eq(&out, &forward);
+
+    naive_intt(&forward, w, q, &mut out);
+    assert_slice_eq(&out, &inverse);
+}
+
+#[test]
+fn paper_convolve_test() with Panic, Alloc, Free {
+    let g = Buf::from_slice(&[1,2,3,4]);
+    let h = Buf::from_slice(&[5,6,7,8]);
+
+    let out = Buf::new();
+
+    if g.len() > N_MAX || h.len() > N_MAX {
+        std::test::assert(false, "input exceeds N_MAX");
+        return;
+    }
+
+    let len = convolve(
+        &mut g,
+        &mut h,
+        &mut out);
+
+    assert_slice_eq(
+        out.slice_checked(0, len),
+        &[5, 16, 34, 60, 61, 52, 32]);
+}
