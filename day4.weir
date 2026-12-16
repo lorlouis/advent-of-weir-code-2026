@@ -4,7 +4,6 @@ use std::buf::Buf;
 use std::io::read_to_end;
 use std::error::ErrorKind;
 use std::bytes;
-use std::slice;
 use std::string::println;
 
 enum Colour : copy {
@@ -54,78 +53,59 @@ impl ColourChoice {
     }
 }
 
-struct BytesViewIter : copy forget {
-    bytes: &[u8],
-}
-
-impl std::iter::Iterator for BytesViewIter {
-    type Item = u8;
-
-    fn next(&mut self) -> Option<u8> {
-        let res = None;
-        if self.bytes.len() > 0 {
-            res = Some(self.bytes[0]);
-            self.bytes = &self.bytes[1..];
-        }
-        res
-    }
+struct Modulus : copy invariant q > 1, q <= u32::MAX {
+    q: u64,
 }
 
 const Q: u64 = 119 * (1 << 23) + 1;
-const N_MAX: usize = (1 << 22);
+const MOD_Q: Modulus = Modulus { q: Q };
+const N_MAX: usize = 1 << 22;
+const N_NTT_MAX: usize = 1 << 23;
 const G: u64 = 3;
-fn mod_pow(base: u64, exp: u64, q: u64) -> u64
-requires q > 0
-         && q <= u32::MAX
-ensures result < q
+
+fn mod_pow(base: u64, exp: u64, m: Modulus) -> u64
+ensures result < m.q
 {
-    let res = 1 % q;
-    let base = base % q;
+    let res = 1 % m.q;
+    let base = base % m.q;
     while exp > 0 {
-        if exp & 1 != 0{
-            res = (res *% base) % q;
+        if exp & 1 != 0 {
+            res = (res *% base) % m.q;
         }
-        base = (base *% base) % q;
+        base = (base *% base) % m.q;
         exp >>= 1;
     }
     res
 }
 
-// expects q to be prime
-fn mod_inv(base: u64, q: u64) -> u64
-requires q >= 2
-         && q <= u32::MAX
-ensures result < q
+// expects m.q to be prime
+fn mod_inv(base: u64, m: Modulus) -> u64
+ensures result < m.q
 {
-    mod_pow(base, q - 2, q)
+    mod_pow(base, m.q - 2, m)
 }
 
 fn naive_ntt(
-    in: &Slice<u64>,
+    in: &[u64],
     w: u64,
-    q: u64,
-    out: &mut Slice<u64>) -> &mut Slice<u64>
+    m: Modulus,
+    out: &mut [u64]) -> &mut [u64]
 requires in.len() <= out.len()
-         && q > 1
-         && q <= u32::MAX
 {
     out = out.split_at_mut(in.len())._0;
 
     for j in 0..out.len() {
-        let step = mod_pow(w, u64::from(j), q);
+        let step = mod_pow(w, u64::from(j), m);
         let power = 1;
         let acc = 0;
         for i in 0..in.len() {
-            // `requires` does not affect `*`; seems like a bug.
-            // `*%` still needed here
-            acc = (acc +% power *% (in[i] % q)) % q;
-            // step in {0,1,...,(q-1)}
-            // power in {0,1,...,(q-1)}
+            // `requires` / `invariant` does not affect `*` (even linear `a * 2` needs `Panic` or `*%`).
+            acc = (acc +% power *% (in[i] % m.q)) % m.q;
+            // step in {0, 1, ..., q - 1}
+            // power in {0, 1, ..., q - 1}
             // q <= u32::MAX => q * q < u64::MAX
-            // => power * step <= (q-1)^2 < u64::MAX
-            //
-            // that *% is bs
-            power = (power *% step) % q;
+            // => power * step <= (q - 1)^2 < u64::MAX
+            power = (power *% step) % m.q;
         }
         out[j] = acc;
     }
@@ -133,51 +113,38 @@ requires in.len() <= out.len()
 }
 
 fn naive_intt(
-    in: &Slice<u64>,
+    in: &[u64],
     w: u64,
-    q: u64,
-    out: &mut Slice<u64>) -> &mut Slice<u64>
+    m: Modulus,
+    out: &mut [u64]) -> &mut [u64]
 requires in.len() <= out.len()
-         && q > 1
-         && q <= u32::MAX
 {
-    let w_inv = mod_inv(w, q);
-    naive_ntt(in, w_inv, q, out);
-    let len_inv = mod_inv(u64::from(in.len()), q);
-    /*
-    // the closure's self.q does not carry the proofs of it's
-    // non-captured counterpart q. This makes weir thing self.q
-    // could be zero here and rejects %.
-    //
-    // one way to fix this would be to carry ensures clauses into the
-    // clausures for self parameters which have facts known about them.
+    let w_inv = mod_inv(w, m);
+    out = naive_ntt(in, w_inv, m, out);
+    let len_inv = mod_inv(u64::from(in.len()), m);
+    // Note: capturing a bare `q: u64` with `requires q > 1` fails in closures
+    // because captured fields don't inherit parameter facts, whereas wrapping `q`
+    // in `struct Modulus invariant q > 1` carries the fact into the closure.
     out.iter_mut()
-        .for_each(|i| { *i = (*i *% len_inv) % q; });
-    */
-
-    for i in &mut out {
-        *i = (*i *% len_inv) % q;
-    }
-
+        .for_each(|i| { *i = (*i *% len_inv) % m.q; });
     out
 }
 
 fn fast_ntt(
-    in_out: &mut Slice<u64>,
+    in_out: &mut [u64],
     w: u64,
-    q: u64)
-requires q > 1
-      && q <= u32::MAX
-      && in_out.len() <= N_MAX
+    m: Modulus)
+requires in_out.len() <= N_NTT_MAX
 {
-    // usize::<< is kinda broken on 64 bit
-    // it enforces that the shift by is always < 32 bit
-    // which does not make sense. This mean this is rejected
-    // 1_usize << (usize::BITS-1)
+    // usize::<< and >> enforce the 32-bit shift floor (< 32) even on 64-bit,
+    // rejecting e.g. `1_usize << (usize::BITS - 1)` and
+    // `i.reverse_bits() >> (len - 1).leading_zeros()`.
 
-
-    // swap elements with their their bit-reversed indices
+    // swap elements with their bit-reversed indices
     let len = in_out.len();
+    if len <= 1 {
+        return;
+    }
     let bits_off = len.trailing_zeros();
     for i in 0..len {
         let j = i.reverse_bits().rotate_left(bits_off);
@@ -191,29 +158,28 @@ requires q > 1
     // "butterfly" upwards (binary merge)
     let size = 2;
     while size <= len {
-        // otherwise len / size does not pass, should not be needed
+        // otherwise len / size does not pass: no loop-invariant inference for `size > 0` across `size <<= 1`
         if size == 0 { break; }
 
         let half = size / 2;
-        let w_of_bucket = mod_pow(w, u64::from(len / size), q);
+        let w_of_bucket = mod_pow(w, u64::from(len / size), m);
 
         let start = 0;
         while start < len {
-            // twiddle^i where i in {1, 2, ..., half-1}
+            // twiddle^i where i in {0, 1, ..., half-1}
             // weird name tbh
             let twiddle = 1;
             for j in 0..half {
                 let l = start + j;
                 let r = l + half;
-                // this one is required because I don't require in_out.len() to
-                // be a power of two, otherwise it would be fine.
+                // required because `in_out.len()` isn't constrained to be a power of two
                 if r < in_out.len() {
-                    let u = in_out[l] %  q;
-                    let v = (twiddle *% (in_out[r] % q)) % q;
-                    in_out[l] = (u + v) % q;
-                    in_out[r] = (u + q - v) % q;
+                    let u = in_out[l] % m.q;
+                    let v = (twiddle *% (in_out[r] % m.q)) % m.q;
+                    in_out[l] = (u + v) % m.q;
+                    in_out[r] = (u + m.q - v) % m.q;
 
-                    twiddle = (twiddle *% w_of_bucket) % q;
+                    twiddle = (twiddle *% w_of_bucket) % m.q;
                 }
             }
             start +%= size;
@@ -223,24 +189,21 @@ requires q > 1
 }
 
 fn fast_intt(
-    in_out: &mut Slice<u64>,
+    in_out: &mut [u64],
     w: u64,
-    q: u64)
-requires in_out.len() <= N_MAX
-      && q > 1
-      && q <= u32::MAX
+    m: Modulus)
+requires in_out.len() <= N_NTT_MAX
 {
     if in_out.len() == 0 {
         return;
     }
 
-    let w_inv = mod_inv(w, q);
-    fast_ntt(in_out, w_inv, q);
+    let w_inv = mod_inv(w, m);
+    fast_ntt(in_out, w_inv, m);
 
-    let len_inv = mod_inv(u64::from(in_out.len()), q);
-    for i in &mut in_out {
-        *i = (*i *% len_inv) % q;
-    }
+    let len_inv = mod_inv(u64::from(in_out.len()), m);
+    in_out.iter_mut()
+        .for_each(|i| { *i = (*i *% len_inv) % m.q; });
 }
 
 
@@ -253,8 +216,8 @@ requires a.len() <= N_MAX
       && b.len() <= N_MAX
 //ensures result <= out.len()
     /*
-     // can't apply ensures to mutable parameters this makes
-     // the rest of this program really awkward.
+     // can't apply ensures to mutable parameters or without naming `result`;
+     // this makes the rest of this program awkward:
      && out.len() == a.len()
      && a.len() == b.len()
     */
@@ -271,31 +234,24 @@ requires a.len() <= N_MAX
         n <<= 1;
     }
 
-    // should not be needed, to get here
-    // n >= out_len && out_len >= 1
-    if n == 0 {
-        return 0;
-    }
+    // find the primitive nth root with regards to Q (computed before resize so
+    // Weir retains `n >= out_len >= 1` for the division)
+    let w = mod_pow(G, (Q - 1) / u64::from(n), MOD_Q);
 
     // pad a and b
     a.resize(n, 0);
     b.resize(n, 0);
 
-    // find the primitive nth root with regards to Q
-    let w = mod_pow(G, (Q - 1) / u64::from(n) , Q);
-
     // forward ntt
     let fa = Buf::new();
     fa.resize(n, 0_u64);
-    // super awkward here because I need to create intermediate slices
-    // to prove to naive_ntt that they have the same size via an explicit if
-    // and the buf does not carry a proof that is is of size n after the
-    // .resize call.
+    // awkward here because `Buf::resize` does not carry `ensures self.len == n`
+    // and `&Buf<T>` does not coerce to `&[T]`.
     if n == a.len() && a.len() == fa.len() {
         let sa = a.slice(0, n);
         let sfa = fa.slice_mut(0, n);
         if sa.len() <= sfa.len() {
-            naive_ntt(sa, w, Q, sfa);
+            naive_ntt(sa, w, MOD_Q, sfa);
         }
     }
 
@@ -305,7 +261,7 @@ requires a.len() <= N_MAX
         let sb = b.slice(0, n);
         let sfb = fb.slice_mut(0, n);
         if sb.len() <= sfb.len() {
-            naive_ntt(sb, w, Q, sfb);
+            naive_ntt(sb, w, MOD_Q, sfb);
         }
     }
 
@@ -320,7 +276,7 @@ requires a.len() <= N_MAX
         let sfa = fa.slice(0, n);
         let sout = out.slice_mut(0, n);
         if sfa.len() <= sout.len() {
-            naive_intt(sfa, w, Q, sout);
+            naive_intt(sfa, w, MOD_Q, sout);
         }
     }
     out_len
@@ -332,12 +288,10 @@ fn fast_convolve(
 with Alloc
 requires in_out.len() <= N_MAX
       && b.len() <= N_MAX
-//ensures result <= out.len()
+//ensures result <= in_out.len()
     /*
-     // can't apply ensures to mutable parameters this makes
-     // the rest of this program really awkward.
-     && out.len() == a.len()
-     && a.len() == b.len()
+     // can't apply ensures to mutable parameters or without naming `result`:
+     && in_out.len() == b.len()
     */
 {
     if in_out.len() == 0 || b.len() == 0 {
@@ -352,48 +306,37 @@ requires in_out.len() <= N_MAX
         n <<= 1;
     }
 
-    // should not be needed, to get here
-    // n >= out_len && out_len >= 1
-    if n == 0 {
-        return 0;
-    }
+    // find the primitive nth root with regards to Q (before resize so Weir keeps `n >= out_len >= 1`)
+    let w = mod_pow(G, (Q - 1) / u64::from(n), MOD_Q);
 
-    // pad a and b
+    // pad in_out and b
     in_out.resize(n, 0);
     b.resize(n, 0);
 
-    // find the primitive nth root with regards to Q
-    let w = mod_pow(G, (Q - 1) / u64::from(n) , Q);
+    let sa = &mut in_out[..];
+    if sa.len() <= N_NTT_MAX {
+        fast_ntt(sa, w, MOD_Q);
+    }
 
-    if n == in_out.len() && n == b.len() {
+    let sb = &mut b[..];
+    if sb.len() <= N_NTT_MAX {
+        fast_ntt(sb, w, MOD_Q);
+    }
 
-        let sa = in_out.slice_mut(0, n);
-        if sa.len() <= N_MAX {
-            fast_ntt(sa, w, Q);
+    if in_out.len() == b.len() {
+        for i in 0..in_out.len() {
+            in_out[i] = (in_out[i] *% b[i]) % Q;
         }
+    }
 
-        let sb = b.slice_mut(0, n);
-        if sb.len() <= N_MAX {
-            fast_ntt(sb, w, Q);
-        }
-
-        if in_out.len() == b.len() {
-            for i in 0..in_out.len() {
-                in_out[i] = (in_out[i] *% b[i]) % Q;
-            }
-        }
-
-        if n == in_out.len() {
-            let sa = in_out.slice_mut(0, n);
-            if sa.len() <= N_MAX {
-                fast_intt(sa, w, Q);
-            }
-        }
+    let sa = &mut in_out[..];
+    if sa.len() <= N_NTT_MAX {
+        fast_intt(sa, w, MOD_Q);
     }
     out_len
 }
 
-fn min_period(choices: &Slice<ColourChoice>)
+fn min_period(choices: &[ColourChoice])
 -> Option<usize>
 with Alloc, Free
 {
@@ -420,10 +363,10 @@ with Alloc, Free
         &mut rev_known);
 
     let colours = Buf::new();
-    // `choices.len() * 2 - 1` is rejected because * does not check facts
-    // and `choices.len().saturating_mul(2) - 1` is rejected because it does
-    // not know that len has to be at least 1 for some reason
-    colours.resize(choices.len().saturating_mul(2) -% 1, 0);
+    // `choices.len() * 2 - 1` is rejected because `*` is outside the proved fragment,
+    // and `choices.len().saturating_mul(2) - 1` is rejected because `saturating_mul`
+    // has no `ensures` clause; writing `(len - 1) + len` works with plain `-` and `+`.
+    colours.resize((choices.len() - 1) + choices.len(), 0);
 
     comptime for v in variants::<Colour>() {
         let val = [v]{};
@@ -438,7 +381,6 @@ with Alloc, Free
             .copied()
             .collect();
 
-
         if col.len() >= N_MAX || rev_col.len() >= N_MAX {
             return None;
         }
@@ -448,16 +390,17 @@ with Alloc, Free
             &mut rev_col);
 
         /*
-        // LenMut is missing .zip()
-        for (c, p) in colours.iter_mut().zip(col_pairs.iter()).take(nb_col_pairs) {
-            *c += p;
+        // LendMut is missing .zip()
+        for (c, p) in colours.iter_mut().zip(col.iter()).take(nb_col_pairs) {
+            *c += *p;
         }
         */
 
         /*
-        // passing `col_pairs` to another function via &mut makes it impossible
-        // to record any facts about it down the line so even this fails
-        let cp = col_pairs.slice(0, col_pairs.len());
+        // passing `col` to another function via &mut makes it impossible
+        // to record any facts about it down the line, so even `&col[..]`
+        // / `col.slice(0, col.len())` fails with `needs col.len <= col.len`.
+        let cp = &col[..];
         */
         for (i, p) in col.iter().take(nb_col_pairs).enumerate() {
             if i < colours.len() {
@@ -465,7 +408,6 @@ with Alloc, Free
             }
         }
     }
-
 
     let conflicts = known
         .iter()
@@ -506,59 +448,59 @@ with Stdin, Stdout, Alloc
     let part1 = 0;
 
     for line in bytes::lines(buf.as_bytes()) {
-        let iter = BytesViewIter { bytes: line };
-        let choices = iter
+        let choices = line
+            .iter()
+            .copied()
             .filter_map(|b| ColourChoice::try_from_u8(b))
             .collect();
 
-        if let Some(p) = min_period(choices.slice(0, choices.len())) {
+        if let Some(p) = min_period(&choices[..]) {
             part1 +%= p;
         }
-
     }
 
-
-    let iter = BytesViewIter { bytes: buf.as_bytes() };
-    let choices = iter
+    let choices = buf.as_bytes()
+        .iter()
+        .copied()
         .filter_map(|b| ColourChoice::try_from_u8(b))
         .collect();
 
-    let part2 = min_period(choices.slice(0, choices.len()));
+    let part2 = min_period(&choices[..]);
 
     println(&Answer { part1: part1, part2: part2 });
 
     Ok(())
 }
 
-// std::cmp::Eq isn't implemented on slices and arrays
-fn assert_slice_eq(got: &Slice<u64>, want: &Slice<u64>) with Panic, Free {
+// std::cmp::Eq isn't implemented on generic slices and arrays (only &[u8] and Buf<T>)
+fn assert_slice_eq(got: &[u64], want: &[u64]) with Panic, Free {
     std::test::assert_eq(got.len(), want.len());
     for i in 0..got.len() {
         std::test::assert_eq(got[i], want[i]);
-        }
     }
+}
 
 #[test]
 fn paper_ntt_test() with Panic, Free {
     let forward = [10, 913, 7679, 6764];
-    let inverse = [1,2,3,4];
+    let inverse = [1, 2, 3, 4];
 
     let out = [0; 4];
 
     let w = 3383;
-    let q = 7681;
+    let m = Modulus { q: 7681 };
 
-    naive_ntt(&inverse, w, q, &mut out);
+    naive_ntt(&inverse, w, m, &mut out);
     assert_slice_eq(&out, &forward);
 
-    naive_intt(&forward, w, q, &mut out);
+    naive_intt(&forward, w, m, &mut out);
     assert_slice_eq(&out, &inverse);
 
-    fast_ntt(&mut inverse, w, q);
+    fast_ntt(&mut inverse, w, m);
     assert_slice_eq(&inverse, &forward);
 
-    fast_intt(&mut forward, w, q);
-    assert_slice_eq(&forward, &[1,2,3,4]);
+    fast_intt(&mut forward, w, m);
+    assert_slice_eq(&forward, &[1, 2, 3, 4]);
 }
 
 #[test]
